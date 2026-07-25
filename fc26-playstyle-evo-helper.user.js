@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PlayStyle Evo Helper — FC26
 // @namespace    https://github.com/nezygis/fc26-playstyle-evo-helper
-// @version      2.1.4
+// @version      2.2.0
 // @description  Batch-apply PlayStyle / PlayStyle+ evolutions on the EA FC 26 web app. Single mode (one player, hand-pick) or Bulk mode (click players to queue and evolve many at once).
 // @author       nezygis
 // @homepageURL  https://github.com/nezygis/fc26-playstyle-evo-helper
@@ -29,14 +29,14 @@
  *   services.Academy.addItemToSlot(slotId, itemId)  -> apply an evo
  *   services.Academy.claimSlot(slotId)              -> claim/finish it
  *   repositories.Item.getClub().items               -> club players
- * PlayStyle traitId = rewardId - 301. Caps: 3 PS+ / 8 basic per player.
+ * PlayStyle traitId = rewardId - 301. Caps: 4 PS+ / 8 basic per player.
  * Console helpers on window.FCEvo: scrapeRarities(), clubRaritiesDump(),
  * eligibleRarities(slotId).
  */
 (function () {
   "use strict";
 
-  const CAP_PLUS = 3, CAP_BASIC = 8, TRAIT_OFFSET = 301; // traitId = rewardId - 301 (icon classes run 0..35)
+  const CAP_PLUS = 4, CAP_BASIC = 8, TRAIT_OFFSET = 301; // traitId = rewardId - 301 (icon classes run 0..35)
   const SETTLE_MS = 700; // wait after an apply/remove for the server to commit before re-fetching (else stale card)
   const REPO_URL = "https://github.com/nezygis/fc26-playstyle-evo-helper";
   // Clicking this opens the raw userscript, which Tampermonkey shows as an install/update page.
@@ -50,11 +50,10 @@
   // no-JS pixel endpoint with our own path so it logs "tool loaded", not EA's pages.
   // Dashboard: https://futhelper.goatcounter.com
   const METRICS_URL = "https://futhelper.goatcounter.com/count";
-  // Glory Hunters cards (Festival of Football rarity 109, or 104 "Red") can hold a
-  // 4th PS+ via account-specific reward evos — everyone else caps at 3.
+  // Every supported card can receive up to four PlayStyle+ upgrades.
   const GH_RARITIES = new Set([104, 109]);
   const isGH = (it) => { try { return !!it && GH_RARITIES.has(it.rareflag); } catch (_) { return false; } };
-  const capPlus = (it) => (isGH(it) ? 4 : CAP_PLUS);
+  const capPlus = () => CAP_PLUS;
 
   // Catalog: n=name, s=slotId, r=rewardId(=traitId+301), g=gk-only
   const PS = [{"n":"Finesse Shot","s":2141,"r":301,"g":0},{"n":"Far Throw","s":2142,"r":331,"g":1},{"n":"Enforcer","s":2143,"r":330,"g":0},{"n":"Intercept","s":2144,"r":317,"g":0},{"n":"Whipped Pass","s":2145,"r":313,"g":0},{"n":"Long Ball Pass","s":2146,"r":311,"g":0},{"n":"Incisive Pass","s":2147,"r":309,"g":0},{"n":"Deflector","s":2148,"r":336,"g":1},{"n":"Quick Step","s":2149,"r":326,"g":0},{"n":"Trickster","s":2150,"r":324,"g":0},{"n":"Slide Tackle","s":2151,"r":319,"g":0},{"n":"Aerial Fortress","s":2152,"r":320,"g":0},{"n":"Tiki Taka","s":2153,"r":312,"g":0},{"n":"Gamechanger","s":2154,"r":308,"g":0},{"n":"Chip Shot","s":2155,"r":302,"g":0},{"n":"Cross Claimer","s":2156,"r":333,"g":1},{"n":"Bruiser","s":2157,"r":329,"g":0},{"n":"Precision Header","s":2158,"r":305,"g":0},{"n":"Acrobatic","s":2159,"r":306,"g":0},{"n":"Long Throw","s":2160,"r":328,"g":0},{"n":"Press Proven","s":2161,"r":325,"g":0},{"n":"Block","s":2162,"r":316,"g":0},{"n":"Pinged Pass","s":2163,"r":310,"g":0},{"n":"Inventive","s":2164,"r":314,"g":0},{"n":"Power Shot","s":2165,"r":303,"g":0},{"n":"1v1 Close Down","s":2166,"r":334,"g":1},{"n":"Relentless","s":2167,"r":327,"g":0},{"n":"Rapid","s":2168,"r":322,"g":0},{"n":"Jockey","s":2169,"r":315,"g":0},{"n":"Anticipate","s":2170,"r":318,"g":0},{"n":"Low Driven Shot","s":2171,"r":307,"g":0},{"n":"Dead Ball","s":2172,"r":304,"g":0},{"n":"Far Reach","s":2173,"r":335,"g":1},{"n":"Footwork","s":2174,"r":332,"g":1},{"n":"Technical","s":2175,"r":321,"g":0},{"n":"First Touch","s":2176,"r":323,"g":0}];
@@ -91,8 +90,8 @@
   const traitName = {}; // traitId -> display name (base name, no '+')
   PS.forEach((x) => (traitName[x.r - TRAIT_OFFSET] = x.n));
 
-  // Recommended playstyles per position/role. Top 3 -> PS+, rest -> base.
-  const ROLES = {"ST":{"Advanced Forward":["Finesse Shot","Low Driven Shot","Rapid","Incisive Pass","Gamechanger","Quick Step","Technical","Tiki Taka","First Touch","Press Proven","Enforcer"],"Target Forward":["Finesse Shot","Enforcer","Precision Header","Low Driven Shot","Incisive Pass","Rapid","First Touch","Gamechanger","Tiki Taka","Press Proven","Pinged Pass"],"Poacher":["Finesse Shot","Low Driven Shot","Rapid","Incisive Pass","First Touch","Gamechanger","Quick Step","Technical","Press Proven","Pinged Pass","Enforcer"],"False 9":["Finesse Shot","Incisive Pass","Low Driven Shot","Gamechanger","Rapid","Tiki Taka","Technical","Pinged Pass","Quick Step","Inventive","First Touch"]},"RW / LW":{"Inside Forward":["Finesse Shot","Low Driven Shot","Rapid","Quick Step","Technical","Gamechanger","Incisive Pass","Pinged Pass","Tiki Taka","First Touch","Inventive"],"Winger":["Rapid","Finesse Shot","Pinged Pass","Quick Step","Technical","Low Driven Shot","Gamechanger","Incisive Pass","Tiki Taka","First Touch","Inventive"],"Wide Playmaker":["Finesse Shot","Incisive Pass","Technical","Tiki Taka","Pinged Pass","Rapid","Low Driven Shot","Gamechanger","Press Proven","First Touch","Inventive"]},"CAM":{"Shadow Striker":["Finesse Shot","Incisive Pass","Rapid","Low Driven Shot","Technical","Quick Step","Tiki Taka","Gamechanger","First Touch","Pinged Pass","Inventive"],"Playmaker":["Finesse Shot","Incisive Pass","Low Driven Shot","Tiki Taka","Pinged Pass","Technical","Gamechanger","First Touch","Press Proven","Quick Step","Inventive"],"Classic 10":["Finesse Shot","Incisive Pass","Technical","Tiki Taka","Pinged Pass","Low Driven Shot","Gamechanger","First Touch","Press Proven","Quick Step","Inventive"],"Half Winger":["Incisive Pass","Rapid","Technical","Tiki Taka","Pinged Pass","Gamechanger","Quick Step","First Touch","Press Proven","Inventive","Low Driven Shot"]},"CM":{"Box to Box":["Incisive Pass","Pinged Pass","Intercept","Finesse Shot","Tiki Taka","Bruiser","Anticipate","Quick Step","Technical","Relentless","Press Proven"],"Playmaker":["Incisive Pass","Pinged Pass","Finesse Shot","Tiki Taka","Technical","Intercept","Low Driven Shot","Anticipate","First Touch","Quick Step","Inventive"],"Deep Lying Playmaker":["Intercept","Pinged Pass","Bruiser","Tiki Taka","Incisive Pass","Anticipate","Jockey","Quick Step","First Touch","Press Proven","Long Ball Pass"],"Holding":["Intercept","Pinged Pass","Bruiser","Tiki Taka","Anticipate","Jockey","Incisive Pass","Quick Step","First Touch","Press Proven","Long Ball Pass"],"Half Winger":["Pinged Pass","Intercept","Quick Step","Tiki Taka","Incisive Pass","Finesse Shot","Anticipate","Technical","Jockey","Bruiser","Rapid"]},"RM / LM":{"Inside Forward":["Finesse Shot","Low Driven Shot","Rapid","Quick Step","Technical","Gamechanger","Incisive Pass","Pinged Pass","Tiki Taka","First Touch","Inventive"],"Winger":["Rapid","Finesse Shot","Pinged Pass","Quick Step","Technical","Low Driven Shot","Gamechanger","Incisive Pass","Tiki Taka","First Touch","Inventive"],"Wide Playmaker":["Finesse Shot","Incisive Pass","Technical","Tiki Taka","Pinged Pass","Rapid","Low Driven Shot","Gamechanger","Press Proven","First Touch","Inventive"],"Wide Midfielder":["Rapid","Quick Step","Pinged Pass","Tiki Taka","Incisive Pass","Intercept","Anticipate","Relentless","Whipped Pass","Jockey","Press Proven"]},"CDM":{"Holding":["Intercept","Pinged Pass","Bruiser","Tiki Taka","Anticipate","Jockey","Incisive Pass","Quick Step","First Touch","Press Proven","Long Ball Pass"],"Deep Lying Playmaker":["Intercept","Pinged Pass","Bruiser","Tiki Taka","Incisive Pass","Anticipate","Jockey","Quick Step","First Touch","Press Proven","Long Ball Pass"],"Box Crasher":["Incisive Pass","Intercept","Pinged Pass","Finesse Shot","Tiki Taka","Quick Step","Bruiser","Anticipate","Technical","Press Proven","Relentless"],"Centre Half":["Intercept","Bruiser","Jockey","Anticipate","Quick Step","Block","Tiki Taka","Pinged Pass","Aerial Fortress","Slide Tackle","Long Ball Pass"],"Wide Half":["Bruiser","Intercept","Quick Step","Jockey","Anticipate","Incisive Pass","Block","Tiki Taka","Pinged Pass","Press Proven","Relentless"]},"RB / LB":{"Fullback":["Bruiser","Intercept","Quick Step","Jockey","Anticipate","Incisive Pass","Block","Tiki Taka","Pinged Pass","Press Proven","Relentless"],"Wingback":["Intercept","Pinged Pass","Quick Step","Anticipate","Bruiser","Tiki Taka","Jockey","Incisive Pass","Rapid","Relentless","Press Proven"],"Falseback":["Intercept","Pinged Pass","Anticipate","Jockey","Tiki Taka","Incisive Pass","Bruiser","Quick Step","First Touch","Press Proven","Long Ball Pass"],"Inverted Wingback":["Incisive Pass","Tiki Taka","Quick Step","Intercept","Anticipate","Rapid","Pinged Pass","Jockey","Press Proven","Relentless","Bruiser"],"Attacking Wingback":["Rapid","Quick Step","Pinged Pass","Tiki Taka","Incisive Pass","Intercept","Anticipate","Relentless","Jockey","First Touch","Bruiser"]},"CB":{"Defender":["Intercept","Bruiser","Anticipate","Jockey","Quick Step","Block","Pinged Pass","Aerial Fortress","Slide Tackle","Tiki Taka","Press Proven"],"Stopper":["Intercept","Bruiser","Anticipate","Jockey","Quick Step","Block","Slide Tackle","Tiki Taka","Pinged Pass","Relentless","Aerial Fortress"],"Wide Back":["Intercept","Anticipate","Quick Step","Jockey","Bruiser","Block","Pinged Pass","Aerial Fortress","Slide Tackle","Tiki Taka","Press Proven"],"Ball Playing Defender":["Intercept","Bruiser","Anticipate","Jockey","Quick Step","Block","Pinged Pass","Tiki Taka","First Touch","Press Proven","Aerial Fortress"]},"GK":{"Goalkeeper":["Far Reach","Footwork","1v1 Close Down","Deflector","Cross Claimer","Far Throw","Pinged Pass","Long Ball Pass","Tiki Taka","Press Proven","First Touch"],"Ball Playing":["Far Reach","Footwork","1v1 Close Down","Deflector","Cross Claimer","Pinged Pass","Far Throw","Long Ball Pass","Tiki Taka","Press Proven","First Touch"],"Sweeper Keeper":["Far Reach","Footwork","1v1 Close Down","Deflector","Cross Claimer","Pinged Pass","Far Throw","Long Ball Pass","Tiki Taka","Press Proven","First Touch"]}};
+  // Verified FUT.GG 4+8 recommendations per position/role: explicit PS+ and base lists.
+  const ROLES = {"RM / LM":{"Winger":{"plus":["Rapid","Finesse Shot","Pinged Pass","Quick Step"],"base":["Technical","Low Driven Shot","Gamechanger","Incisive Pass","Tiki Taka","First Touch","Inventive","Press Proven"]},"Inside Forward":{"plus":["Finesse Shot","Low Driven Shot","Rapid","Quick Step"],"base":["Technical","Gamechanger","Incisive Pass","Pinged Pass","Tiki Taka","First Touch","Inventive","Press Proven"]},"Wide Playmaker":{"plus":["Finesse Shot","Incisive Pass","Technical","Tiki Taka"],"base":["Pinged Pass","Rapid","Low Driven Shot","Gamechanger","Press Proven","First Touch","Inventive","Quick Step"]},"Wide Midfielder":{"plus":["Rapid","Quick Step","Pinged Pass","Intercept"],"base":["Tiki Taka","Incisive Pass","Anticipate","Relentless","Whipped Pass","Jockey","Press Proven","Bruiser"]}},"RW / LW":{"Winger":{"plus":["Rapid","Finesse Shot","Pinged Pass","Quick Step"],"base":["Technical","Low Driven Shot","Gamechanger","Incisive Pass","Tiki Taka","First Touch","Inventive","Press Proven"]},"Inside Forward":{"plus":["Finesse Shot","Low Driven Shot","Rapid","Quick Step"],"base":["Technical","Gamechanger","Incisive Pass","Pinged Pass","Tiki Taka","First Touch","Inventive","Press Proven"]},"Wide Playmaker":{"plus":["Finesse Shot","Incisive Pass","Technical","Tiki Taka"],"base":["Pinged Pass","Rapid","Low Driven Shot","Gamechanger","Press Proven","First Touch","Inventive","Quick Step"]}},"CB":{"Stopper":{"plus":["Intercept","Bruiser","Anticipate","Jockey"],"base":["Quick Step","Block","Slide Tackle","Tiki Taka","Pinged Pass","Relentless","Aerial Fortress","First Touch"]},"Defender":{"plus":["Intercept","Bruiser","Anticipate","Jockey"],"base":["Quick Step","Block","Pinged Pass","Aerial Fortress","Slide Tackle","Tiki Taka","Press Proven","Relentless"]},"Wide Back":{"plus":["Intercept","Anticipate","Quick Step","Jockey"],"base":["Bruiser","Block","Pinged Pass","Aerial Fortress","Slide Tackle","Tiki Taka","Press Proven","Relentless"]},"Ball Playing Defender":{"plus":["Intercept","Bruiser","Anticipate","Jockey"],"base":["Quick Step","Block","Pinged Pass","Tiki Taka","First Touch","Press Proven","Aerial Fortress","Slide Tackle"]}},"CM":{"Holding":{"plus":["Intercept","Pinged Pass","Bruiser","Anticipate"],"base":["Tiki Taka","Jockey","Incisive Pass","Quick Step","First Touch","Press Proven","Long Ball Pass","Relentless"]},"Playmaker":{"plus":["Incisive Pass","Pinged Pass","Finesse Shot","Tiki Taka"],"base":["Technical","Intercept","Low Driven Shot","Anticipate","First Touch","Quick Step","Inventive","Press Proven"]},"Box to Box":{"plus":["Incisive Pass","Pinged Pass","Intercept","Finesse Shot"],"base":["Tiki Taka","Bruiser","Anticipate","Quick Step","Technical","Relentless","Press Proven","First Touch"]},"Half Winger":{"plus":["Pinged Pass","Intercept","Quick Step","Tiki Taka"],"base":["Incisive Pass","Finesse Shot","Anticipate","Technical","Jockey","Bruiser","Rapid","Relentless"]},"Deep Lying Playmaker":{"plus":["Intercept","Pinged Pass","Bruiser","Incisive Pass"],"base":["Tiki Taka","Anticipate","Jockey","Quick Step","First Touch","Press Proven","Long Ball Pass","Inventive"]}},"ST":{"False 9":{"plus":["Finesse Shot","Incisive Pass","Low Driven Shot","Technical"],"base":["Gamechanger","Rapid","Tiki Taka","Pinged Pass","Quick Step","Inventive","First Touch","Press Proven"]},"Poacher":{"plus":["Finesse Shot","Low Driven Shot","Rapid","Incisive Pass"],"base":["First Touch","Gamechanger","Quick Step","Technical","Press Proven","Pinged Pass","Enforcer","Tiki Taka"]},"Target Forward":{"plus":["Finesse Shot","Enforcer","Precision Header","Low Driven Shot"],"base":["Incisive Pass","Rapid","First Touch","Gamechanger","Tiki Taka","Press Proven","Pinged Pass","Technical"]},"Advanced Forward":{"plus":["Finesse Shot","Low Driven Shot","Rapid","Incisive Pass"],"base":["Gamechanger","Quick Step","Technical","Tiki Taka","First Touch","Press Proven","Enforcer","Pinged Pass"]}},"CDM":{"Holding":{"plus":["Intercept","Pinged Pass","Bruiser","Anticipate"],"base":["Tiki Taka","Jockey","Incisive Pass","Quick Step","First Touch","Press Proven","Long Ball Pass","Relentless"]},"Wide Half":{"plus":["Bruiser","Intercept","Quick Step","Jockey"],"base":["Anticipate","Incisive Pass","Block","Tiki Taka","Pinged Pass","Press Proven","Relentless","Slide Tackle"]},"Box Crasher":{"plus":["Incisive Pass","Intercept","Pinged Pass","Finesse Shot"],"base":["Tiki Taka","Quick Step","Bruiser","Anticipate","Technical","Press Proven","Relentless","First Touch"]},"Centre Half":{"plus":["Intercept","Bruiser","Jockey","Anticipate"],"base":["Quick Step","Block","Tiki Taka","Pinged Pass","Aerial Fortress","Slide Tackle","Long Ball Pass","Relentless"]},"Deep Lying Playmaker":{"plus":["Intercept","Pinged Pass","Bruiser","Incisive Pass"],"base":["Tiki Taka","Anticipate","Jockey","Quick Step","First Touch","Press Proven","Long Ball Pass","Inventive"]}},"RB / LB":{"Fullback":{"plus":["Bruiser","Intercept","Quick Step","Jockey"],"base":["Anticipate","Incisive Pass","Block","Tiki Taka","Pinged Pass","Press Proven","Relentless","Slide Tackle"]},"Wingback":{"plus":["Intercept","Pinged Pass","Quick Step","Bruiser"],"base":["Anticipate","Tiki Taka","Jockey","Incisive Pass","Rapid","Relentless","Press Proven","Whipped Pass"]},"Falseback":{"plus":["Intercept","Pinged Pass","Anticipate","Bruiser"],"base":["Jockey","Tiki Taka","Incisive Pass","Quick Step","First Touch","Press Proven","Long Ball Pass","Relentless"]},"Inverted Wingback":{"plus":["Incisive Pass","Tiki Taka","Quick Step","Anticipate"],"base":["Intercept","Rapid","Pinged Pass","Jockey","Press Proven","Relentless","Bruiser","First Touch"]},"Attacking Wingback":{"plus":["Rapid","Quick Step","Pinged Pass","Intercept"],"base":["Tiki Taka","Incisive Pass","Anticipate","Relentless","Jockey","First Touch","Bruiser","Whipped Pass"]}},"CAM":{"Playmaker":{"plus":["Finesse Shot","Incisive Pass","Low Driven Shot","Technical"],"base":["Tiki Taka","Pinged Pass","Gamechanger","First Touch","Press Proven","Quick Step","Inventive","Rapid"]},"Classic 10":{"plus":["Finesse Shot","Incisive Pass","Technical","Tiki Taka"],"base":["Pinged Pass","Low Driven Shot","Gamechanger","First Touch","Press Proven","Quick Step","Inventive","Rapid"]},"Half Winger":{"plus":["Incisive Pass","Rapid","Technical","Finesse Shot"],"base":["Tiki Taka","Pinged Pass","Gamechanger","Quick Step","First Touch","Press Proven","Inventive","Low Driven Shot"]},"Shadow Striker":{"plus":["Finesse Shot","Incisive Pass","Rapid","Technical"],"base":["Low Driven Shot","Quick Step","Tiki Taka","Gamechanger","First Touch","Pinged Pass","Inventive","Press Proven"]}},"GK":{"Goalkeeper":{"plus":["Far Reach","Footwork","1v1 Close Down","Deflector"],"base":["Cross Claimer","Far Throw","Pinged Pass","Long Ball Pass","Tiki Taka","Press Proven","First Touch","Incisive Pass"]},"Ball Playing":{"plus":["Far Reach","Footwork","1v1 Close Down","Deflector"],"base":["Cross Claimer","Pinged Pass","Far Throw","Long Ball Pass","Tiki Taka","Press Proven","First Touch","Incisive Pass"]},"Sweeper Keeper":{"plus":["Far Reach","Footwork","1v1 Close Down","Deflector"],"base":["Cross Claimer","Pinged Pass","Far Throw","Long Ball Pass","Tiki Taka","Press Proven","First Touch","Incisive Pass"]}}};;
   const psByName = {}, pspByName = {};
   PS.forEach((x) => (psByName[x.n] = x));
   PSP.forEach((x) => (pspByName[x.n.replace(/\+$/, "")] = x)); // keyed by base name
@@ -134,7 +133,7 @@
   }
 
   // rareflag ids these evos can be applied to (defaults the club-search filter).
-  const ELIGIBLE_RARITIES = [30,94,98,103,109]; // 103 = FoF National Pride Red (untradeable)
+  const ELIGIBLE_RARITIES = [16, 30, 94, 98, 103, 109]; // 103 = FoF National Pride Red (untradeable)
 
   // position id (UTLocalizationUtil) -> role group
   const POS_GROUP = {
@@ -145,7 +144,7 @@
   };
 
   // rareflag -> name (EA obfuscates in-app names). Editable via data/rarities.json.
-  const RARITIES = {"0":"Common","1":"Rare","3":"Team of the Week","5":"Team of the Year","8":"Star Performer","11":"Team of the Season","12":"Icon","14":"Knockout Royalty Hero","15":"Knockout Royalty ICON","18":"Festival of Football ICON","20":"FoF: Answer the Call","21":"Prime Hero","22":"Ratings Reload","23":"Future Stars Hero","26":"UCL Primetime Hero","27":"UWCL Primetime Hero","28":"Festival of Football: Captains","30":"FUT Birthday","31":"UEFA Women's Champions League Primetime","32":"UEFA Women's Champions League Road to the Final","33":"Thunderstruck","34":"FC Pro Live","35":"Winter Wildcards ICON","36":"Journey of Nations","46":"UEFA Europa League Primetime","49":"Winter Wildcards Hero","50":"UEFA Champions League Primetime","55":"Knockout Royalty","57":"Showdown Upgrade","58":"Showdown","62":"Festival of Football Showdown","63":"Festival of Football Showdown Upgrade","64":"TOTY Honourable Mentions","65":"TOTS Honourable Mentions","69":"World Tour Silver Superstar","71":"Future Stars","72":"Heroes","76":"Trophy Titans ICON","77":"Trophy Titans Hero","81":"Classic XI Hero","82":"Unbreakables","83":"Unbreakables Hero","85":"Unbreakables ICON","88":"Unbreakables Evolution","90":"Moments","91":"World Tour","94":"Festival of Football: Star Performer","96":"Joga Bonito","97":"Joga Bonito Hero","98":"Festival of Football: National Pride","103":"Festival of Football: National Pride Red","104":"Festival of Football: Glory Hunters Red","105":"UEFA Conference League Primetime","107":"Festival of Football: Path to Glory","108":"Time Warp","109":"Festival of Football: Glory Hunters","111":"Fantasy FC","112":"Time Warp ICON","116":"Festival of Football: Captains ICON","117":"Winter Wildcards","120":"TOTS Breakthrough","124":"UEFA Champions League Road to the Final","125":"UEFA Europa League Road to the Final","126":"UEFA Conference League Road to the Final","130":"Festival of Football: Greats of the Game Hero","131":"Festival of Football: Greats of the Game ICON","132":"TOTY HM Evolution","135":"Fantasy FC Hero","147":"FUT Birthday EVO","148":"FUT Birthday Hero","149":"FUT Birthday ICON","150":"Cornerstones","151":"Ultimate Scream","155":"Team of the Year ICON","157":"Thunderstruck ICON","168":"Ultimate Scream Hero","170":"Future Stars ICON"};
+  const RARITIES = {"0":"Common","1":"Rare","3":"Team of the Week","5":"Team of the Year","8":"Star Performer","11":"Team of the Season","12":"Icon","14":"Knockout Royalty Hero","15":"Knockout Royalty ICON","16":"FUTTIES","18":"Festival of Football ICON","20":"FoF: Answer the Call","21":"Prime Hero","22":"Ratings Reload","23":"Future Stars Hero","26":"UCL Primetime Hero","27":"UWCL Primetime Hero","28":"Festival of Football: Captains","30":"FUT Birthday","31":"UEFA Women's Champions League Primetime","32":"UEFA Women's Champions League Road to the Final","33":"Thunderstruck","34":"FC Pro Live","35":"Winter Wildcards ICON","36":"Journey of Nations","46":"UEFA Europa League Primetime","49":"Winter Wildcards Hero","50":"UEFA Champions League Primetime","55":"Knockout Royalty","57":"Showdown Upgrade","58":"Showdown","62":"Festival of Football Showdown","63":"Festival of Football Showdown Upgrade","64":"TOTY Honourable Mentions","65":"TOTS Honourable Mentions","69":"World Tour Silver Superstar","71":"Future Stars","72":"Heroes","76":"Trophy Titans ICON","77":"Trophy Titans Hero","81":"Classic XI Hero","82":"Unbreakables","83":"Unbreakables Hero","85":"Unbreakables ICON","88":"Unbreakables Evolution","90":"Moments","91":"World Tour","94":"Festival of Football: Star Performer","96":"Joga Bonito","97":"Joga Bonito Hero","98":"Festival of Football: National Pride","103":"Festival of Football: National Pride Red","104":"Festival of Football: Glory Hunters Red","105":"UEFA Conference League Primetime","107":"Festival of Football: Path to Glory","108":"Time Warp","109":"Festival of Football: Glory Hunters","111":"Fantasy FC","112":"Time Warp ICON","116":"Festival of Football: Captains ICON","117":"Winter Wildcards","120":"TOTS Breakthrough","124":"UEFA Champions League Road to the Final","125":"UEFA Europa League Road to the Final","126":"UEFA Conference League Road to the Final","130":"Festival of Football: Greats of the Game Hero","131":"Festival of Football: Greats of the Game ICON","132":"TOTY HM Evolution","135":"Fantasy FC Hero","147":"FUT Birthday EVO","148":"FUT Birthday Hero","149":"FUT Birthday ICON","150":"Cornerstones","151":"Ultimate Scream","155":"Team of the Year ICON","157":"Thunderstruck ICON","168":"Ultimate Scream Hero","170":"Future Stars ICON"};
 
   const state = {
     mode: "single", // "single" (manual, one player) | "auto" (bulk auto-resolve)
@@ -994,12 +993,11 @@
           <div class="row">
             <select id="fcevo-pos" style="flex:1"></select>
             <select id="fcevo-role" style="flex:1.3"></select>
-            <button class="mini" data-act="suggest" data-tip="Suggest|Preselects this role's recommended playstyles — the top 3 as PlayStyle+, the rest as basic — skipping any the player already owns and respecting the caps. Tweak freely afterward.">Suggest</button>
+            <button class="mini" data-act="suggest" data-tip="Suggest|Preselects this role's recommended playstyles — the verified four PlayStyle+ choices and eight basic choices — skipping any the player already owns and respecting the caps. Tweak freely afterward.">Suggest</button>
           </div>
           <div class="tabs" style="margin-top:9px">
             <button data-tab="PS+">PlayStyle+ (36)</button>
             <button data-tab="PS">PlayStyle (36)</button>
-            <button data-tab="GH4" class="gh4tab disabled" data-tip="4th PlayStyle+|Glory Hunters cards can hold a 4th PS+ via reward evos — only for a GH card that already has 3 PS+.">4th PS+</button>
           </div>
           <div class="row" style="margin:7px 0;justify-content:flex-end">
             <button class="mini" data-act="none">Clear selection</button>
@@ -1207,7 +1205,7 @@
   }
 
   const current = () => (tab === "GH4" ? ghForPlayer(state.item) : tab === "PS+" ? PSP : PS);
-  function setTab(t) { if (t === "GH4" && ghDisabledReason()) return; tab = t; els.root.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.getAttribute("data-tab") === t)); renderGrid(); }
+  function setTab(t) {  if (t === "GH4") return; tab = t; els.root.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.getAttribute("data-tab") === t)); renderGrid(); }
 
   // ---- rarity multi-select ----
   // Anchor the rarity dropdown under its button (right-aligned, since the button
@@ -1382,29 +1380,7 @@
   }
   // Keep the 4th-PS+ tab ALWAYS visible (so people discover it) but greyed out with
   // a hover tip unless the selected card is a Glory Hunters card with exactly 3 PS+.
-  function updateGHTab() {
-    const btn = ghTabBtn(); if (!btn) return;
-    const reason = ghDisabledReason();
-    const enabled = !reason;
-    btn.classList.toggle("disabled", !enabled);
-    btn.setAttribute("data-tip", "4th PlayStyle+|" + (enabled
-      ? "Add a 4th PS+ to this Glory Hunters card via a reward evo — pick one below."
-      : reason + ". The 4th PS+ is only for Glory Hunters cards that already have 3 PS+."));
-    const paint = () => {
-      const b = ghTabBtn(); if (!b) return;
-      b.textContent = "4th PS+" + (ghLoaded && ghKinds() ? " (" + ghKinds() + ")" : "");
-      if (state.item && !ghDisabledReason() && tab === "GH4") { renderGrid(); updateCount(); }
-    };
-    if (!enabled) { if (tab === "GH4") setTab("PS+"); paint(); return; }
-    if (ghLoaded) { paint(); return; }
-    log("Loading Glory Hunters evos…", "dim");
-    loadGHEvos().then(() => {
-      paint();
-      if (GH.length) log(`Glory Hunters evos ready — ${ghKinds()} playstyle${ghKinds() === 1 ? "" : "s"}.`, "head");
-      else if (ghLoaded) log("No Glory Hunters reward evos on this account.", "warn");
-      else log("Couldn't load Glory Hunters evos — will retry on next select.", "warn");
-    });
-  }
+  function updateGHTab() {}
 
   // ---- role-based suggestion ----
   function populatePositions() {
@@ -1425,24 +1401,32 @@
   // Pure: which evo slotIds to select for a player at a position+role, respecting
   // caps, ownership and GK scope. Returns { slots:[slotIds], owned, skip:[names] }.
   function suggestedSlots(it, pos, role) {
-    const names = (ROLES[pos] && ROLES[pos][role]) || [];
+    const rec = (ROLES[pos] && ROLES[pos][role]) || { plus: [], base: [] };
     const gk = isGKItem(it);
     let plusUsed = numPlus(it) ?? 0, baseUsed = numBasic(it) ?? 0, owned = 0;
     const slots = [], skip = [];
-    names.forEach((name, idx) => {
-      const wantPlus = idx < 3; // top 3 -> PS+
+    const add = (name, wantPlus) => {
       const evo = wantPlus ? pspByName[name] : psByName[name];
       if (!evo) { skip.push(name); return; }
-      if (evo.g && !gk) { skip.push(name + " (GK-only)"); return; }
+      if (evo.g && !gk) { skip.push(name); return; }
       if (hasEvo(it, evo)) { owned++; return; }
-      // Mutual exclusivity: a base PlayStyle the player already has as PS+ (e.g. a
-      // 4th-PS+ from a prior evo) can't be applied — the + already covers it. The grid
-      // blocks this; Suggest must too, or it preselects an impossible pick.
-      if (evo.kind === "PS") { let po = false; try { po = !!it.hasPlusPlayStyle(evoTrait(evo)); } catch (_) {} if (po) { owned++; return; } }
-      if (wantPlus) { if (plusUsed >= CAP_PLUS) { skip.push(name + "+ (no room)"); return; } plusUsed++; }
-      else { if (baseUsed >= CAP_BASIC) { skip.push(name + " (no room)"); return; } baseUsed++; }
+      // A PS+ already owned for this trait also makes its basic counterpart unavailable.
+      if (!wantPlus) {
+        let plusOwned = false;
+        try { plusOwned = !!it.hasPlusPlayStyle(evoTrait(evo)); } catch (_) {}
+        if (plusOwned) { owned++; return; }
+      }
+      if (wantPlus) {
+        if (plusUsed >= capPlus(it)) { skip.push(name); return; }
+        plusUsed++;
+      } else {
+        if (baseUsed >= CAP_BASIC) { skip.push(name); return; }
+        baseUsed++;
+      }
       slots.push(evo.s);
-    });
+    };
+    rec.plus.forEach((name) => add(name, true));
+    rec.base.forEach((name) => add(name, false));
     return { slots, owned, skip };
   }
 
